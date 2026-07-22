@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MOA Card</title>
+</head>
+<body>
+  <div id="drag" data-tauri-drag-region>
+    <span data-tauri-drag-region>MOA Card</span>
+    <button id="hideBtn" title="隐藏到托盘">–</button>
+  </div>
+  <div class="wrap">
+    <div class="card" id="busWait">
+      <span class="hint">等待 moamcp Bus…</span>
+    </div>
+    <div id="busRoot" hidden>
+      <header>
+        <h1>MOA Debate</h1>
+        <span class="task" id="taskId"></span>
+        <span id="conn"></span>
+        <button id="switchBtn" hidden>切换任务</button>
+        <span class="badge" id="badge">connecting</span>
+      </header>
+      <div class="card" id="picker" hidden>
+        <h2>活跃任务</h2>
+        <div id="pickerList"><span class="hint">loading…</span></div>
+      </div>
+      <div class="card" id="progress">
+        <span class="step" id="st0">初始化</span><span class="link" id="lk0"></span>
+        <span class="step" id="st1">辩论中</span><span class="link" id="lk1"></span>
+        <span class="step" id="st2">辩论完成</span><span class="link" id="lk2"></span>
+        <span class="step" id="st3">已归档</span>
+      </div>
+      <div class="card" id="config"><span class="hint">waiting for task_initialized…</span></div>
+      <div class="card" id="agentsCard"><div id="agents"></div></div>
+      <div class="card" id="meta">
+        <span>Round <b id="round">–</b> / <b id="rounds">–</b></span>
+        <span>Speaker <b id="speaker">–</b></span>
+        <span>Turns <b id="turns">0</b></span>
+      </div>
+      <div id="transcript"></div>
+      <div class="card" id="verdict" hidden>
+        <h2>DEBATE COMPLETE</h2>
+        <div class="row" id="verdictBody"></div>
+        <div class="row" id="verdictStats"></div>
+        <button id="fullBtn" hidden>加载完整 transcript</button>
+      </div>
+    </div>
+    <div class="card" id="kapCard">
+      <h2 class="kapTitle">Kap-Server · Agent 状态</h2>
+      <div id="kapStatus" class="hint">探测 kap-server…</div>
+      <div id="kapAgents"></div>
+      <div id="kapTools"></div>
+    </div>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

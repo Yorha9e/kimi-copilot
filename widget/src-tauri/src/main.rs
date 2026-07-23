@@ -15,7 +15,10 @@ use tauri::{AppHandle, Manager};
 
 const MOA_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 const KAP_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
-const STATUS_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
+/// omkc-status can block its event loop for seconds during rescans — a 200ms
+/// probe would misread a busy-but-alive service as dead. 1s plus the
+/// frontend's consecutive-failure hysteresis rides out those stalls.
+const STATUS_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 /// omkc-status default port; EADDRINUSE walks port+1, so discovery scans a small window.
 const STATUS_PORT_FIRST: u16 = 39627;
 const STATUS_PORT_LAST: u16 = 39637;

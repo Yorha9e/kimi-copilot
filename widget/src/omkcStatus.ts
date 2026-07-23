@@ -59,17 +59,52 @@ export class OmkcStatusSource {
   constructor(private view: AgentTable) {}
 
   /**
-   * Stream until the service is lost. Resolves when the health probe starts
-   * failing — the caller then re-runs source selection (omkc-status may be
-   * gone for good, in which case the kap-server WS fallback takes over).
+   * Stream until the service is declared lost. Loss requires 3 CONSECUTIVE
+   * health-probe failures (3s interval): omkc-status runs on a single event
+   * loop that can block for seconds (periodic rescans) to minutes (initial
+   * scan), and a single timed-out probe must not tear down a healthy stream.
+   * Resolves with whether any data was ever received — the caller reconnects
+   * immediately after a proven-good stream, but backs off when the service
+   * never answered (likely mid-scan).
    */
-  run(port: number): Promise<void> {
+  run(port: number): Promise<boolean> {
     const base = `http://127.0.0.1:${port}`;
     return new Promise((resolve) => {
+      let done = false;
+      let hadData = false;
+      let failures = 0;
       const es = new EventSource(`${base}/events`);
+      const health = setInterval(() => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 1500);
+        fetch(`${base}/health`, { signal: ctrl.signal })
+          .then((r) => {
+            if (!r.ok) throw new Error(String(r.status));
+            failures = 0;
+          })
+          .catch(() => {
+            failures += 1;
+            if (failures >= 3) {
+              finish('omkc-status 丢失');
+            } else if (!done) {
+              this.view.setStatus(`omkc-status :${port} · 探针失败 ${failures}/3`);
+            }
+          })
+          .finally(() => clearTimeout(timer));
+      }, 3000);
+      const finish = (reason: string): void => {
+        if (done) return;
+        done = true;
+        clearInterval(health);
+        es.close();
+        this.view.setStatus(reason);
+        resolve(hadData);
+      };
       es.addEventListener('snapshot', (m) => {
         try {
           const snap = JSON.parse((m as MessageEvent).data as string) as Snapshot;
+          hadData = true;
+          failures = 0;
           this.view.clear();
           this.toolSeen.clear();
           for (const agent of snap.agents ?? []) this.applyAgent(agent);
@@ -81,30 +116,20 @@ export class OmkcStatusSource {
       });
       es.addEventListener('agent', (m) => {
         try {
+          hadData = true;
           this.applyAgent(JSON.parse((m as MessageEvent).data as string) as AgentState);
         } catch {
           /* ignore malformed frames */
         }
       });
-      es.onopen = () => this.view.setStatus(`omkc-status :${port} · ● sse`);
-      es.onerror = () => this.view.setStatus(`omkc-status :${port} · ○ reconnecting`);
-      // EventSource reconnects by itself, but a permanently dead service must
-      // drop the panel back to source selection instead of retrying forever.
-      const health = setInterval(() => {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 1500);
-        fetch(`${base}/health`, { signal: ctrl.signal })
-          .then((r) => {
-            if (!r.ok) throw new Error(String(r.status));
-          })
-          .catch(() => {
-            clearInterval(health);
-            es.close();
-            this.view.setStatus('omkc-status 丢失');
-            resolve();
-          })
-          .finally(() => clearTimeout(timer));
-      }, 3000);
+      es.onopen = () => {
+        if (!done) this.view.setStatus(`omkc-status :${port} · ● sse`);
+      };
+      es.onerror = () => {
+        // Status only: EventSource retries on its own; teardown is decided
+        // exclusively by the hysteresed health probe above.
+        if (!done) this.view.setStatus(`omkc-status :${port} · ○ reconnecting`);
+      };
     });
   }
 

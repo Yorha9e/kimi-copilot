@@ -149,14 +149,26 @@ export class MoaCard {
       };
       // Health probe: EventSource reconnects on its own, but a dead Bus should
       // drop the whole card back to discovery instead of retrying forever.
+      // Loss requires 3 CONSECUTIVE failures — one slow answer (or a busy
+      // event loop on the Bus) must not tear down a healthy stream.
+      let failures = 0;
       const health = setInterval(() => {
-        void fetchJson(`${this.base}/tasks`).catch(() => {
-          clearInterval(health);
-          this.closeEs();
-          this.setConn('○ bus lost');
-          this.setBadge('bus lost', 'closed');
-          resolve(false);
-        });
+        void fetchJson(`${this.base}/tasks`)
+          .then(() => {
+            failures = 0;
+          })
+          .catch(() => {
+            failures += 1;
+            if (failures < 3) {
+              this.setConn(`○ probe failed ${failures}/3`);
+              return;
+            }
+            clearInterval(health);
+            this.closeEs();
+            this.setConn('○ bus lost');
+            this.setBadge('bus lost', 'closed');
+            resolve(false);
+          });
       }, 3000);
       const switchBtn = $('switchBtn') as HTMLButtonElement;
       switchBtn.onclick = () => {

@@ -102,6 +102,12 @@ header .task { color: #8b919c; font-family: ui-monospace, monospace; font-size: 
 .kap-agent.done { opacity: 0.75; }
 .kap-agent.failed { border-color: #f87171; }
 .kap-agent.failed .phase { color: #f87171; }
+.kap-agent.stale { opacity: 0.5; }
+.kap-agent.sub { margin-left: 16px; padding: 3px 8px; }
+.kbadge {
+  padding: 0 6px; border-radius: 999px; font-size: 10px; white-space: nowrap;
+  background: #262b36; color: #9aa3b2; border: 1px solid #2a3140;
+}
 #kapTools { max-height: 160px; overflow-y: auto; margin-top: 6px; font-size: 11px; }
 #kapTools::-webkit-scrollbar { width: 6px; }
 #kapTools::-webkit-scrollbar-thumb { background: #2a3140; border-radius: 3px; }

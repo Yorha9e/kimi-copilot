@@ -1,8 +1,9 @@
 /**
- * moa-card backend: instance discovery (moamcp Bus + kap-server) and the
- * kap-server REST proxy. All kap-server REST goes through Rust because the
- * webview's fetch hits kap-server's missing CORS headers; the WebSocket is
- * opened by the frontend directly (WS is not CORS-gated).
+ * moa-card backend: instance discovery (moamcp Bus + omkc-status + kap-server)
+ * and the kap-server REST proxy. All kap-server REST goes through Rust because
+ * the webview's fetch hits kap-server's missing CORS headers; the WebSocket is
+ * opened by the frontend directly (WS is not CORS-gated). omkc-status speaks
+ * CORS `*` natively, so its SSE is consumed by the frontend directly.
  */
 use serde::Serialize;
 use std::fs;
@@ -14,6 +15,10 @@ use tauri::{AppHandle, Manager};
 
 const MOA_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 const KAP_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
+const STATUS_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
+/// omkc-status default port; EADDRINUSE walks port+1, so discovery scans a small window.
+const STATUS_PORT_FIRST: u16 = 39627;
+const STATUS_PORT_LAST: u16 = 39637;
 
 #[derive(Serialize)]
 struct MoaBusInfo {
@@ -27,6 +32,11 @@ struct KapServerInfo {
     token: String,
 }
 
+#[derive(Serialize)]
+struct OmkcStatusInfo {
+    port: u16,
+}
+
 /// `<env override>` if set, else `~/<default_dir>`.
 fn home_under(env_key: &str, default_dir: &str) -> PathBuf {
     if let Ok(v) = std::env::var(env_key) {
@@ -35,6 +45,21 @@ fn home_under(env_key: &str, default_dir: &str) -> PathBuf {
         }
     }
     dirs::home_dir().unwrap_or_default().join(default_dir)
+}
+
+/// Official kimi-code home: `KIMI_CODE_HOME` > `~/.kimi-code`.
+fn kimi_code_home() -> PathBuf {
+    home_under("KIMI_CODE_HOME", ".kimi-code")
+}
+
+/// omkc (community fork) home: `OMKC_HOME` > `KIMI_CODE_HOME` > `~/.omkc`.
+fn omkc_home() -> PathBuf {
+    if let Ok(v) = std::env::var("OMKC_HOME") {
+        if !v.is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    home_under("KIMI_CODE_HOME", ".omkc")
 }
 
 /// Read `*.json` instance files from `dir`, best-effort (unparseable files are skipped).
@@ -89,13 +114,66 @@ async fn discover_moa_bus() -> Option<MoaBusInfo> {
     None
 }
 
-/// Scan `<KIMI_CODE_HOME|~/.kimi-code>/server/instances/*.json` (snake_case
-/// entries), probe `GET /api/v1/sessions` with the home token (300ms), and
-/// pick the live instance with the earliest `started_at`. 200 = usable;
-/// 401/403 = server alive but the token is wrong → report None.
+/// omkc-status discovery: read `<omkc home>/status/server.json` for the bound
+/// port and probe `GET /health` (200ms). The file may be missing or stale
+/// (killed processes leave it behind), so a failed probe falls back to
+/// scanning the default port window 39627..=39637. Returns the first port
+/// whose health probe passes.
+#[tauri::command]
+async fn discover_omkc_status() -> Option<OmkcStatusInfo> {
+    let client = reqwest::Client::builder()
+        .timeout(STATUS_PROBE_TIMEOUT)
+        .build()
+        .ok()?;
+    let file = omkc_home().join("status").join("server.json");
+    if let Ok(text) = fs::read_to_string(&file) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(port) = v
+                .get("port")
+                .and_then(|p| p.as_u64())
+                .and_then(|p| u16::try_from(p).ok())
+            {
+                if status_health_ok(&client, port).await {
+                    return Some(OmkcStatusInfo { port });
+                }
+                // Stale server.json — fall through to the port scan.
+            }
+        }
+    }
+    for port in STATUS_PORT_FIRST..=STATUS_PORT_LAST {
+        if status_health_ok(&client, port).await {
+            return Some(OmkcStatusInfo { port });
+        }
+    }
+    None
+}
+
+async fn status_health_ok(client: &reqwest::Client, port: u16) -> bool {
+    let url = format!("http://127.0.0.1:{port}/health");
+    match client.get(&url).send().await {
+        Ok(resp) => resp.status().as_u16() == 200,
+        Err(_) => false,
+    }
+}
+
+/// kap-server discovery over BOTH homes, omkc first: scan
+/// `<home>/server/instances/*.json` (snake_case entries) with that home's
+/// `server.token`, probe `GET /api/v1/sessions` (300ms), and pick the live
+/// instance with the earliest `started_at`. 200 = usable; 401/403 = server
+/// alive but the token is wrong → that home is skipped (logged).
 #[tauri::command]
 async fn discover_kap_server() -> Option<KapServerInfo> {
-    let home = home_under("KIMI_CODE_HOME", ".kimi-code");
+    let mut homes = vec![omkc_home(), kimi_code_home()];
+    homes.dedup(); // identical when KIMI_CODE_HOME feeds both resolutions
+    for home in homes {
+        if let Some(info) = discover_kap_in_home(&home).await {
+            return Some(info);
+        }
+    }
+    None
+}
+
+async fn discover_kap_in_home(home: &PathBuf) -> Option<KapServerInfo> {
     let token = fs::read_to_string(home.join("server.token"))
         .ok()
         .map(|t| t.trim().to_string())?;
@@ -131,7 +209,8 @@ async fn discover_kap_server() -> Option<KapServerInfo> {
                     live.push((started_at, host, port));
                 } else if status == 401 || status == 403 {
                     eprintln!(
-                        "moa-card: kap-server at {host}:{port} is alive but rejected the token ({status})"
+                        "moa-card: kap-server at {host}:{port} (home {}) is alive but rejected the token ({status})",
+                        home.display()
                     );
                     return None;
                 }
@@ -233,6 +312,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             discover_moa_bus,
+            discover_omkc_status,
             discover_kap_server,
             kap_list_sessions
         ])
